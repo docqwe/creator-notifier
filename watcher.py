@@ -11,6 +11,7 @@ STATE_FILE = "seen_streams.json"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Accept-Language": "en-US,en;q=0.9",
+    "Cookie": "CONSENT=YES+cb.20210328-17-p0.en+FX+999",
 }
 
 def load_json(path, default):
@@ -64,9 +65,11 @@ def check_channel_live(channel_id):
 
 def send_discord_alert(name, title, url):
     if not DISCORD_WEBHOOK.startswith("https://discord.com/api/webhooks/"):
+        print("ERROR: Mali o walang laman ang DISCORD_WEBHOOK secret!")
         return False
     payload = {"content": f"🔴 **LIVE NA SI {name}!**\n**Title:** {title}\n{url}"}
     r = requests.post(DISCORD_WEBHOOK, json=payload, timeout=10)
+    print(f"Discord HTTP status: {r.status_code}")
     return r.status_code in (200, 204)
 
 def main():
@@ -77,6 +80,7 @@ def main():
     with open(CREATORS_FILE, "r") as f:
         lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
 
+    print(f"Loaded {len(lines)} creators from {CREATORS_FILE}")
     cache = load_json(CACHE_FILE, {})
     seen = set(load_json(STATE_FILE, []))
     cache_updated = False
@@ -93,9 +97,14 @@ def main():
                 cache_updated = True
                 print(f"Na-add sa cache: {name} ({cid})")
 
+            print(f"Checking {name} ({cid})...")
             vid_id, title, url = check_channel_live(cid)
-            if vid_id and vid_id not in seen:
-                print(f"LIVE DETECTED: {name} - {title}")
+            if not vid_id:
+                print(f"-> Offline si {name}.")
+            elif vid_id in seen:
+                print(f"-> Na-notify na dati ({vid_id}).")
+            else:
+                print(f"-> LIVE DETECTED: {name} - {title}")
                 if send_discord_alert(name, title, url):
                     seen.add(vid_id)
                     seen_updated = True
