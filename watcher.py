@@ -40,7 +40,11 @@ def resolve_channel_id(entry, cache):
         url = f"https://www.youtube.com/{handle}"
 
     html = requests.get(url, headers=HEADERS, timeout=15).text
-    cid_match = re.search(r'"channelId":"(UC[a-zA-Z0-9_-]{22})"', html)
+    cid_match = (
+        re.search(r'<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})"', html)
+        or re.search(r'"externalId":"(UC[a-zA-Z0-9_-]{22})"', html)
+        or re.search(r'"channelId":"(UC[a-zA-Z0-9_-]{22})"', html)
+    )
     name_match = re.search(r'<title>(.*?) - YouTube</title>', html)
 
     if cid_match:
