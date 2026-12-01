@@ -5,32 +5,53 @@ import time
 import requests
 
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK", "").strip()
-
-CREATORS = {
-    "Lofi Girl": "UCSJ4gkVC6NrvII8umztf0Ow",
+CREATORS_FILE = "creators.txt"
+CACHE_FILE = "channels_cache.json"
+STATE_FILE = "seen_streams.json"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
 }
 
-STATE_FILE = "seen_streams.json"
+def load_json(path, default):
+    if os.path.exists(path):
+        with open(path, "r") as f:
+            return json.load(f)
+    return default
 
-def load_seen():
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r") as f:
-            return set(json.load(f))
-    return set()
+def save_json(path, data):
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
 
-def save_seen(seen_set):
-    with open(STATE_FILE, "w") as f:
-        json.dump(list(seen_set), f)
+def resolve_channel_id(entry, cache):
+    entry = entry.strip()
+    if not entry or entry.startswith("#"):
+        return None, None
+    if entry in cache:
+        return cache[entry]["name"], cache[entry]["id"]
+
+    if entry.startswith("UC") and len(entry) == 24:
+        url = f"https://www.youtube.com/channel/{entry}"
+    elif entry.startswith("http"):
+        url = entry
+    else:
+        handle = entry if entry.startswith("@") else f"@{entry}"
+        url = f"https://www.youtube.com/{handle}"
+
+    html = requests.get(url, headers=HEADERS, timeout=15).text
+    cid_match = re.search(r'"channelId":"(UC[a-zA-Z0-9_-]{22})"', html)
+    name_match = re.search(r'<title>(.*?) - YouTube</title>', html)
+
+    if cid_match:
+        cid = cid_match.group(1)
+        name = name_match.group(1) if name_match else entry
+        cache[entry] = {"name": name, "id": cid}
+        return name, cid
+    return None, None
 
 def check_channel_live(channel_id):
     live_url = f"https://www.youtube.com/channel/{channel_id}/live"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    resp = requests.get(live_url, headers=headers, timeout=15)
-    html = resp.text
-
+    html = requests.get(live_url, headers=HEADERS, timeout=15).text
     is_live = '"isLive":true' in html or '"isLiveNow":true' in html
     vid_match = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
     title_match = re.search(r'<title>(.*?) - YouTube</title>', html)
@@ -43,35 +64,49 @@ def check_channel_live(channel_id):
 
 def send_discord_alert(name, title, url):
     if not DISCORD_WEBHOOK.startswith("https://discord.com/api/webhooks/"):
-        print("ERROR: Mali o walang laman ang DISCORD_WEBHOOK secret!")
         return False
     payload = {"content": f"🔴 **LIVE NA SI {name}!**\n**Title:** {title}\n{url}"}
     r = requests.post(DISCORD_WEBHOOK, json=payload, timeout=10)
-    print(f"Discord HTTP status: {r.status_code}")
     return r.status_code in (200, 204)
 
 def main():
-    seen = load_seen()
-    updated = False
-    for name, channel_id in CREATORS.items():
-        print(f"Checking {name} ({channel_id})...")
+    if not os.path.exists(CREATORS_FILE):
+        print("Walang creators.txt file.")
+        return
+
+    with open(CREATORS_FILE, "r") as f:
+        lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+    cache = load_json(CACHE_FILE, {})
+    seen = set(load_json(STATE_FILE, []))
+    cache_updated = False
+    seen_updated = False
+
+    for entry in lines:
         try:
-            vid_id, title, url = check_channel_live(channel_id)
-            if not vid_id:
-                print(f"-> Offline o hindi ma-parse ang live page ni {name}.")
-            elif vid_id in seen:
-                print(f"-> Na-notify na dati ang stream na ito ({vid_id}).")
-            else:
-                print(f"-> LIVE DETECTED: {title} ({url})")
+            was_cached = entry in cache
+            name, cid = resolve_channel_id(entry, cache)
+            if not cid:
+                print(f"Hindi mahanap ang channel: {entry}")
+                continue
+            if not was_cached:
+                cache_updated = True
+                print(f"Na-add sa cache: {name} ({cid})")
+
+            vid_id, title, url = check_channel_live(cid)
+            if vid_id and vid_id not in seen:
+                print(f"LIVE DETECTED: {name} - {title}")
                 if send_discord_alert(name, title, url):
                     seen.add(vid_id)
-                    updated = True
+                    seen_updated = True
         except Exception as e:
-            print(f"-> Error checking {name}: {e}")
+            print(f"Error sa {entry}: {e}")
         time.sleep(2)
 
-    if updated:
-        save_seen(seen)
+    if cache_updated:
+        save_json(CACHE_FILE, cache)
+    if seen_updated:
+        save_json(STATE_FILE, list(seen))
 
 if __name__ == "__main__":
     main()
